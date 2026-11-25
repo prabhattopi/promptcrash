@@ -30,8 +30,18 @@ yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# env files (can opt-in for committing if needed)
+# env files (ignore all secrets, but commit the safe .env.example template)
 .env*
+!.env.example
+
+# OS & IDE
+Thumbs.db
+.vscode/
+.idea/
+
+# test reports
+/test-results/
+/playwright-report/
 
 # vercel
 .vercel
