@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import { TooltipProvider } from "@/components/ui/tooltip";
 
 export const metadata: Metadata = {
   title: "PromptCrash — AI Agent Flight Simulator",
@@ -10,8 +11,8 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en" className="dark h-full antialiased">
-      <body className="min-h-full flex flex-col bg-zinc-950 text-zinc-100 font-sans">
-        {children}
+      <body className="min-h-full flex flex-col bg-background text-foreground font-sans selection:bg-emerald-500/30 selection:text-emerald-200">
+        <TooltipProvider>{children}</TooltipProvider>
       </body>
     </html>
   );
