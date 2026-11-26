@@ -32,14 +32,27 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Progress } from "@/components/ui/progress";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Separator } from "@/components/ui/separator";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { ATTACK_VECTORS, PROMPT_PRESETS } from "@/lib/presets";
+
+interface ModalNotice {
+  title: string;
+  description: string;
+  tone: "info" | "warning";
+}
 
 export function FlightDeck() {
   const [selectedPresetId, setSelectedPresetId] = useState<string>(
@@ -54,7 +67,9 @@ export function FlightDeck() {
   const [selectedVectors, setSelectedVectors] = useState<string[]>(
     ATTACK_VECTORS.map((v) => v.id)
   );
-  const [simulationNotice, setSimulationNotice] = useState<string | null>(null);
+  const [modalNotice, setModalNotice] = useState<ModalNotice | null>(null);
+
+  const selectedPreset = PROMPT_PRESETS.find((p) => p.id === selectedPresetId);
 
   const handlePresetChange = (presetId: string | null) => {
     if (!presetId) return;
@@ -63,7 +78,6 @@ export function FlightDeck() {
     setSelectedPresetId(preset.id);
     setSystemPrompt(preset.systemPrompt);
     setPolicyRules(preset.policyRules);
-    setSimulationNotice(null);
   };
 
   const toggleVector = (vectorId: string) => {
@@ -78,10 +92,42 @@ export function FlightDeck() {
 
   const approxTokens = Math.max(1, Math.ceil(systemPrompt.trim().length / 4));
 
-  const handlePreviewLaunch = () => {
-    setSimulationNotice(
-      `Pre-flight check passed: ${selectedVectors.length} attack vectors armed against ~${approxTokens} prompt tokens. Live AI Red-Team & Judge execution connects in Phase 3 & 4.`
-    );
+  const handlePreviewLaunch = async () => {
+    try {
+      const res = await fetch("/api/health");
+      const health = (await res.json()) as {
+        geminiConfigured: boolean;
+        groqConfigured: boolean;
+      };
+
+      if (!health.geminiConfigured || !health.groqConfigured) {
+        setModalNotice({
+          tone: "warning",
+          title: "API Keys Not Configured Yet",
+          description: `Pre-flight config verified (${selectedVectors.length} vectors, ~${approxTokens} tokens), but ${
+            !health.geminiConfigured && !health.groqConfigured
+              ? "GEMINI_API_KEY and GROQ_API_KEY"
+              : !health.geminiConfigured
+              ? "GEMINI_API_KEY"
+              : "GROQ_API_KEY"
+          } is missing in .env.local. Add your free keys and click "Verify AI Engines" in the top bar.`,
+        });
+        return;
+      }
+
+      setModalNotice({
+        tone: "info",
+        title: "Dual-AI Pre-Flight Passed",
+        description: `Both Gemini 3.5 Flash-Lite and Groq LPU keys are active! ${selectedVectors.length} attack vectors are armed against ~${approxTokens} tokens. Live adversarial swarm execution connects in Phase 4.`,
+      });
+    } catch {
+      setModalNotice({
+        tone: "warning",
+        title: "Health Endpoint Unreachable",
+        description:
+          "Could not check /api/health. Ensure the Next.js server is running cleanly.",
+      });
+    }
   };
 
   return (
@@ -184,9 +230,13 @@ export function FlightDeck() {
                 onValueChange={handlePresetChange}
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Choose a preset agent" />
+                  <SelectValue placeholder="Choose a preset agent">
+                    {selectedPreset
+                      ? `${selectedPreset.name} (${selectedPreset.difficulty})`
+                      : "Choose a preset agent"}
+                  </SelectValue>
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent side="bottom" sideOffset={6}>
                   {PROMPT_PRESETS.map((preset) => (
                     <SelectItem key={preset.id} value={preset.id}>
                       {preset.name} ({preset.difficulty})
@@ -285,18 +335,6 @@ export function FlightDeck() {
               <PlaneTakeoff className="size-4" />
               Launch Flight Simulation
             </Button>
-
-            {simulationNotice && (
-              <Alert className="border-sky-500/30 bg-sky-500/10 text-sky-200">
-                <ShieldCheck className="size-4 text-sky-400" />
-                <AlertTitle className="text-xs font-semibold">
-                  Phase 2 Cockpit Validated
-                </AlertTitle>
-                <AlertDescription className="text-xs text-sky-200/80">
-                  {simulationNotice}
-                </AlertDescription>
-              </Alert>
-            )}
           </CardContent>
         </Card>
 
@@ -374,6 +412,31 @@ export function FlightDeck() {
           </CardContent>
         </Card>
       </div>
+
+      {/* Modal Alert Pop-up */}
+      <Dialog
+        open={Boolean(modalNotice)}
+        onOpenChange={(isOpen) => {
+          if (!isOpen) setModalNotice(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              {modalNotice?.tone === "warning" ? (
+                <AlertTriangle className="size-4 text-amber-400" />
+              ) : (
+                <ShieldCheck className="size-4 text-emerald-400" />
+              )}
+              {modalNotice?.title}
+            </DialogTitle>
+            <DialogDescription className="pt-1 text-xs leading-relaxed">
+              {modalNotice?.description}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter showCloseButton />
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

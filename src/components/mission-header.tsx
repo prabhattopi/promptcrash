@@ -1,5 +1,6 @@
-import { ShieldAlert, Cpu, Radio } from "lucide-react";
+import { ShieldAlert, Radio } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { EngineDiagnosticsDialog } from "@/components/engine-diagnostics-dialog";
 
 interface MissionHeaderProps {
   statusLabel?: string;
@@ -22,7 +23,7 @@ export function MissionHeader({ statusLabel = "COCKPIT READY" }: MissionHeaderPr
                 variant="outline"
                 className="border-emerald-500/30 bg-emerald-500/10 font-mono text-[10px] text-emerald-400"
               >
-                FLIGHT SIM v0.2
+                FLIGHT SIM v0.3
               </Badge>
             </div>
             <p className="text-xs text-muted-foreground">
@@ -32,10 +33,7 @@ export function MissionHeader({ statusLabel = "COCKPIT READY" }: MissionHeaderPr
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="secondary" className="gap-1.5 font-mono text-[11px]">
-            <Cpu className="size-3 text-sky-400" />
-            Groq LPU + Gemini 3.5 Flash-Lite
-          </Badge>
+          <EngineDiagnosticsDialog />
           <Badge
             variant="outline"
             className="gap-1.5 border-amber-500/30 bg-amber-500/10 font-mono text-[11px] text-amber-300"
