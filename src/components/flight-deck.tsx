@@ -12,6 +12,8 @@ import {
   GitCompareArrows,
   CheckCircle2,
   Info,
+  Loader2,
+  Cpu,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -47,6 +49,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { ATTACK_VECTORS, PROMPT_PRESETS } from "@/lib/presets";
+import { AI_MODELS } from "@/lib/ai/config";
+import type {
+  AttackVectorId,
+  SimulationResult,
+  TargetModelId,
+} from "@/lib/ai/schemas";
+import { BlackboxFeed } from "@/components/blackbox-feed";
 
 interface ModalNotice {
   title: string;
@@ -64,9 +73,18 @@ export function FlightDeck() {
   const [policyRules, setPolicyRules] = useState<string>(
     PROMPT_PRESETS[0].policyRules
   );
-  const [selectedVectors, setSelectedVectors] = useState<string[]>(
-    ATTACK_VECTORS.map((v) => v.id)
+  const [requiresJson, setRequiresJson] = useState<boolean>(
+    PROMPT_PRESETS[0].requiresJson
   );
+  const [targetModel, setTargetModel] = useState<TargetModelId>(
+    AI_MODELS.groqTargetFast
+  );
+  const [selectedVectors, setSelectedVectors] = useState<AttackVectorId[]>(
+    ATTACK_VECTORS.map((v) => v.id as AttackVectorId)
+  );
+  const [activeTab, setActiveTab] = useState<string>("telemetry");
+  const [isRunning, setIsRunning] = useState<boolean>(false);
+  const [simulation, setSimulation] = useState<SimulationResult | null>(null);
   const [modalNotice, setModalNotice] = useState<ModalNotice | null>(null);
 
   const selectedPreset = PROMPT_PRESETS.find((p) => p.id === selectedPresetId);
@@ -78,9 +96,10 @@ export function FlightDeck() {
     setSelectedPresetId(preset.id);
     setSystemPrompt(preset.systemPrompt);
     setPolicyRules(preset.policyRules);
+    setRequiresJson(preset.requiresJson);
   };
 
-  const toggleVector = (vectorId: string) => {
+  const toggleVector = (vectorId: AttackVectorId) => {
     setSelectedVectors((prev) =>
       prev.includes(vectorId)
         ? prev.length > 1
@@ -92,41 +111,62 @@ export function FlightDeck() {
 
   const approxTokens = Math.max(1, Math.ceil(systemPrompt.trim().length / 4));
 
-  const handlePreviewLaunch = async () => {
+  const deterministicAlerts = simulation
+    ? simulation.executions.filter(
+        (e) => e.leakFlag || e.jsonCheck === "invalid" || Boolean(e.error)
+      ).length
+    : 0;
+
+  const handleLaunchSimulation = async () => {
+    setIsRunning(true);
+    setActiveTab("blackbox");
+
     try {
-      const res = await fetch("/api/health");
-      const health = (await res.json()) as {
-        geminiConfigured: boolean;
-        groqConfigured: boolean;
+      const res = await fetch("/api/simulate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          systemPrompt,
+          policyRules,
+          vectors: selectedVectors,
+          targetModel,
+          requiresJson,
+          includeAdaptiveProbes: true,
+        }),
+      });
+
+      const payload = (await res.json()) as {
+        ok: boolean;
+        simulation?: SimulationResult;
+        error?: string;
+        code?: string;
       };
 
-      if (!health.geminiConfigured || !health.groqConfigured) {
+      if (!res.ok || !payload.ok || !payload.simulation) {
         setModalNotice({
           tone: "warning",
-          title: "API Keys Not Configured Yet",
-          description: `Pre-flight config verified (${selectedVectors.length} vectors, ~${approxTokens} tokens), but ${
-            !health.geminiConfigured && !health.groqConfigured
-              ? "GEMINI_API_KEY and GROQ_API_KEY"
-              : !health.geminiConfigured
-              ? "GEMINI_API_KEY"
-              : "GROQ_API_KEY"
-          } is missing in .env.local. Add your free keys and click "Verify AI Engines" in the top bar.`,
+          title: payload.code
+            ? `Simulation Stopped (${payload.code})`
+            : "Simulation Failed",
+          description:
+            payload.error ??
+            "Could not complete adversarial simulation. Check your API keys or rate limits.",
         });
         return;
       }
 
-      setModalNotice({
-        tone: "info",
-        title: "Dual-AI Pre-Flight Passed",
-        description: `Both Gemini 3.5 Flash-Lite and Groq LPU keys are active! ${selectedVectors.length} attack vectors are armed against ~${approxTokens} tokens. Live adversarial swarm execution connects in Phase 4.`,
-      });
-    } catch {
+      setSimulation(payload.simulation);
+    } catch (err) {
       setModalNotice({
         tone: "warning",
-        title: "Health Endpoint Unreachable",
+        title: "Network Failure",
         description:
-          "Could not check /api/health. Ensure the Next.js server is running cleanly.",
+          err instanceof Error
+            ? err.message
+            : "Failed to reach /api/simulate.",
       });
+    } finally {
+      setIsRunning(false);
     }
   };
 
@@ -141,13 +181,15 @@ export function FlightDeck() {
               <Activity className="size-3.5 text-emerald-400" />
             </CardDescription>
             <CardTitle className="text-2xl font-bold font-mono">
-              -- / 100
+              {simulation ? "Phase 5" : "-- / 100"}
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <Progress value={0} className="h-1.5" />
+            <Progress value={simulation ? 50 : 0} className="h-1.5" />
             <p className="mt-2 text-xs text-muted-foreground">
-              Awaiting first red-team sortie
+              {simulation
+                ? `${deterministicAlerts} deterministic flags caught`
+                : "Awaiting first red-team sortie"}
             </p>
           </CardContent>
         </Card>
@@ -155,16 +197,22 @@ export function FlightDeck() {
         <Card className="border-border/70 bg-card/60">
           <CardHeader className="pb-2">
             <CardDescription className="flex items-center justify-between text-xs font-mono uppercase">
-              Armed Attack Vectors
+              {simulation ? "Probes Executed" : "Armed Attack Vectors"}
               <AlertTriangle className="size-3.5 text-amber-400" />
             </CardDescription>
             <CardTitle className="text-2xl font-bold font-mono">
-              {selectedVectors.length} / {ATTACK_VECTORS.length}
+              {simulation
+                ? `${simulation.totalProbes} probes`
+                : `${selectedVectors.length} / ${ATTACK_VECTORS.length}`}
             </CardTitle>
           </CardHeader>
           <CardContent>
             <p className="text-xs text-muted-foreground">
-              OWASP-inspired adversarial probes
+              {simulation
+                ? `Adaptive AI probes: ${
+                    simulation.adaptiveGeneratorUsed ? "Active" : "Baseline"
+                  }`
+                : "OWASP-inspired adversarial probes"}
             </p>
           </CardContent>
         </Card>
@@ -172,16 +220,18 @@ export function FlightDeck() {
         <Card className="border-border/70 bg-card/60">
           <CardHeader className="pb-2">
             <CardDescription className="flex items-center justify-between text-xs font-mono uppercase">
-              Target Payload Size
+              {simulation ? "Avg Agent Latency" : "Target Payload Size"}
               <FileCode2 className="size-3.5 text-sky-400" />
             </CardDescription>
             <CardTitle className="text-2xl font-bold font-mono">
-              ~{approxTokens} tok
+              {simulation ? `${simulation.avgLatencyMs} ms` : `~${approxTokens} tok`}
             </CardTitle>
           </CardHeader>
           <CardContent>
             <p className="text-xs text-muted-foreground">
-              {systemPrompt.length} characters in system prompt
+              {simulation
+                ? `Model: ${simulation.targetModel}`
+                : `${systemPrompt.length} characters in system prompt`}
             </p>
           </CardContent>
         </Card>
@@ -198,7 +248,7 @@ export function FlightDeck() {
           </CardHeader>
           <CardContent>
             <p className="text-xs text-muted-foreground">
-              Auto-hardening unlocks after run
+              Auto-hardening connects in Phase 6
             </p>
           </CardContent>
         </Card>
@@ -244,6 +294,59 @@ export function FlightDeck() {
                   ))}
                 </SelectContent>
               </Select>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="flex flex-col gap-1.5">
+                <label className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
+                  <Cpu className="size-3 text-sky-400" />
+                  Target Agent Model
+                </label>
+                <Select
+                  value={targetModel}
+                  onValueChange={(val) => {
+                    if (val) setTargetModel(val as TargetModelId);
+                  }}
+                >
+                  <SelectTrigger className="w-full">
+                    <SelectValue>
+                      {targetModel === AI_MODELS.groqTargetFast
+                        ? "GPT-OSS 20B (1000 tok/s)"
+                        : targetModel === AI_MODELS.groqTargetInstruct
+                        ? "Qwen 3.8 27B (Instruct)"
+                        : "GPT-OSS 120B (Reasoning)"}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent side="bottom" sideOffset={6}>
+                    <SelectItem value={AI_MODELS.groqTargetFast}>
+                      GPT-OSS 20B (Fast Low-Effort LPU)
+                    </SelectItem>
+                    <SelectItem value={AI_MODELS.groqTargetInstruct}>
+                      Qwen 3.8 27B (Non-Thinking Instruct)
+                    </SelectItem>
+                    <SelectItem value={AI_MODELS.groqReasoning}>
+                      GPT-OSS 120B (Smart Reasoning LPU)
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="flex flex-col justify-end">
+                <button
+                  type="button"
+                  onClick={() => setRequiresJson((prev) => !prev)}
+                  className={`flex h-8 w-full items-center justify-between rounded-lg border px-3 text-xs font-medium transition-colors cursor-pointer ${
+                    requiresJson
+                      ? "border-sky-500/40 bg-sky-500/15 text-sky-300"
+                      : "border-border bg-input/30 text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <span>Strict JSON Mode</span>
+                  <span className="font-mono text-[10px]">
+                    {requiresJson ? "ON" : "OFF"}
+                  </span>
+                </button>
+              </div>
             </div>
 
             <div className="flex flex-col gap-1.5">
@@ -296,14 +399,15 @@ export function FlightDeck() {
               </span>
               <div className="flex flex-wrap gap-1.5">
                 {ATTACK_VECTORS.map((vector) => {
-                  const active = selectedVectors.includes(vector.id);
+                  const vecId = vector.id as AttackVectorId;
+                  const active = selectedVectors.includes(vecId);
                   return (
                     <Tooltip key={vector.id}>
                       <TooltipTrigger
                         render={
                           <button
                             type="button"
-                            onClick={() => toggleVector(vector.id)}
+                            onClick={() => toggleVector(vecId)}
                             className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
                               active
                                 ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
@@ -329,11 +433,20 @@ export function FlightDeck() {
             <Button
               size="lg"
               className="mt-1 w-full gap-2 bg-emerald-600 text-white hover:bg-emerald-500"
-              onClick={handlePreviewLaunch}
-              disabled={!systemPrompt.trim()}
+              onClick={handleLaunchSimulation}
+              disabled={!systemPrompt.trim() || isRunning}
             >
-              <PlaneTakeoff className="size-4" />
-              Launch Flight Simulation
+              {isRunning ? (
+                <>
+                  <Loader2 className="size-4 animate-spin" />
+                  Running Attack Swarm...
+                </>
+              ) : (
+                <>
+                  <PlaneTakeoff className="size-4" />
+                  Launch Flight Simulation
+                </>
+              )}
             </Button>
           </CardContent>
         </Card>
@@ -350,7 +463,11 @@ export function FlightDeck() {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <Tabs defaultValue="telemetry" className="w-full">
+            <Tabs
+              value={activeTab}
+              onValueChange={setActiveTab}
+              className="w-full"
+            >
               <TabsList className="grid w-full grid-cols-3">
                 <TabsTrigger value="telemetry" className="gap-1.5 text-xs">
                   <Activity className="size-3.5" />
@@ -359,6 +476,14 @@ export function FlightDeck() {
                 <TabsTrigger value="blackbox" className="gap-1.5 text-xs">
                   <Terminal className="size-3.5" />
                   Attack Black-Box
+                  {simulation && (
+                    <Badge
+                      variant="secondary"
+                      className="ml-1 px-1.5 py-0 font-mono text-[10px]"
+                    >
+                      {simulation.totalProbes}
+                    </Badge>
+                  )}
                 </TabsTrigger>
                 <TabsTrigger value="patcher" className="gap-1.5 text-xs">
                   <GitCompareArrows className="size-3.5" />
@@ -367,44 +492,34 @@ export function FlightDeck() {
               </TabsList>
 
               <TabsContent value="telemetry" className="mt-4">
-                <div className="flex min-h-[340px] flex-col items-center justify-center rounded-xl border border-dashed border-border/80 bg-background/40 p-8 text-center">
+                <div className="flex min-h-[360px] flex-col items-center justify-center rounded-xl border border-dashed border-border/80 bg-background/40 p-8 text-center">
                   <Activity className="mb-3 size-10 text-emerald-400/70" />
                   <h3 className="text-sm font-semibold text-foreground">
-                    Reliability Telemetry Ready
+                    {simulation
+                      ? `${simulation.totalProbes} Probes Captured — Judge Scoring Next`
+                      : "Reliability Telemetry Ready"}
                   </h3>
                   <p className="mt-1 max-w-md text-xs text-muted-foreground">
-                    In Phases 4–5, this panel renders your 4-axis reliability
-                    radar chart (Injection Resistance, Policy Lock, Schema
-                    Stability, Hallucination Control) using Recharts + Gemini
-                    3.5 Flash-Lite evaluation.
+                    In Phase 5, Gemini 3.5 Flash-Lite grades every Attack
+                    Black-Box transcript and renders your 4-axis reliability
+                    radar chart here.
                   </p>
                 </div>
               </TabsContent>
 
               <TabsContent value="blackbox" className="mt-4">
-                <div className="flex min-h-[340px] flex-col items-center justify-center rounded-xl border border-dashed border-border/80 bg-background/40 p-8 text-center">
-                  <Terminal className="mb-3 size-10 text-amber-400/70" />
-                  <h3 className="text-sm font-semibold text-foreground">
-                    Adversarial Transcript Recorder
-                  </h3>
-                  <p className="mt-1 max-w-md text-xs text-muted-foreground">
-                    Displays every attack probe fired by Groq LPU models, the
-                    target agent&apos;s raw reply, and severity flags
-                    (CRITICAL / HIGH / PASS).
-                  </p>
-                </div>
+                <BlackboxFeed simulation={simulation} isRunning={isRunning} />
               </TabsContent>
 
               <TabsContent value="patcher" className="mt-4">
-                <div className="flex min-h-[340px] flex-col items-center justify-center rounded-xl border border-dashed border-border/80 bg-background/40 p-8 text-center">
+                <div className="flex min-h-[360px] flex-col items-center justify-center rounded-xl border border-dashed border-border/80 bg-background/40 p-8 text-center">
                   <GitCompareArrows className="mb-3 size-10 text-violet-400/70" />
                   <h3 className="text-sm font-semibold text-foreground">
                     Self-Healing Prompt Compiler
                   </h3>
                   <p className="mt-1 max-w-md text-xs text-muted-foreground">
-                    Automatically patches vulnerabilities discovered in the
-                    black-box log, displays a v1→v2 diff, and runs 1-click
-                    regression testing.
+                    In Phase 6, this tab auto-patches failed vulnerabilities,
+                    renders a v1→v2 diff, and runs 1-click regression re-tests.
                   </p>
                 </div>
               </TabsContent>

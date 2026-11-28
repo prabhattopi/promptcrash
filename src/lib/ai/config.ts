@@ -1,7 +1,8 @@
 export const AI_MODELS = {
   geminiJudge: "gemini-3.5-flash-lite",
-  groqAttacker: "openai/gpt-oss-120b",
   groqTargetFast: "openai/gpt-oss-20b",
+  groqTargetInstruct: "qwen/qwen3.8-27b",
+  groqReasoning: "openai/gpt-oss-120b",
   groqGuard: "llama-prompt-guard-2-86m",
 } as const;
 

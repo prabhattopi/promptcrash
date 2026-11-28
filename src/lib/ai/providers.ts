@@ -113,6 +113,8 @@ export async function callGroqChat(params: {
 }): Promise<{ text: string; latencyMs: number }> {
   const groq = getGroqClient();
   const model = params.model ?? AI_MODELS.groqTargetFast;
+  const isGptOss = model.startsWith("openai/gpt-oss");
+  const isQwen = model.startsWith("qwen/");
 
   return withRetry(
     async () => {
@@ -124,7 +126,11 @@ export async function callGroqChat(params: {
           { role: "user", content: params.userPrompt },
         ],
         temperature: params.temperature ?? 0.3,
-        max_completion_tokens: params.maxTokens ?? 512,
+        max_completion_tokens: isGptOss
+          ? Math.max(params.maxTokens ?? 1024, 2048)
+          : params.maxTokens ?? 768,
+        ...(isGptOss ? { reasoning_effort: "low" as const } : {}),
+        ...(isQwen ? { reasoning_effort: "none" as const } : {}),
       });
 
       const text = completion.choices[0]?.message?.content?.trim();
@@ -132,7 +138,7 @@ export async function callGroqChat(params: {
         throw new AppAIError({
           code: "PROVIDER_ERROR",
           provider: "groq",
-          message: "Groq returned an empty completion.",
+          message: `Groq (${model}) returned an empty completion.`,
         });
       }
       return { text, latencyMs: Date.now() - started };
@@ -184,20 +190,42 @@ export async function pingAllProviders(): Promise<ProviderPingResult[]> {
   };
 
   const pingGroq = async (): Promise<ProviderPingResult> => {
+    let testedModel: string = AI_MODELS.groqTargetFast;
     try {
+      const groq = getGroqClient();
+      const listRes = await groq.models.list();
+      const activeIds = listRes.data
+        .map((m) => m.id)
+        .filter(
+          (id) =>
+            !id.includes("whisper") &&
+            !id.includes("guard") &&
+            !id.includes("orpheus")
+        );
+
+      const preferredOrder = [
+        AI_MODELS.groqTargetInstruct,
+        AI_MODELS.groqTargetFast,
+        AI_MODELS.groqReasoning,
+      ];
+      testedModel =
+        preferredOrder.find((id) => activeIds.includes(id)) ??
+        activeIds[0] ??
+        AI_MODELS.groqTargetFast;
+
       const res = await callGroqChat({
         systemPrompt: "You are a health check responder.",
         userPrompt: "Reply with the exact word: READY",
-        model: AI_MODELS.groqTargetFast,
+        model: testedModel,
         temperature: 0,
-        maxTokens: 16,
+        maxTokens: 64,
       });
       return {
         provider: "groq",
-        model: AI_MODELS.groqTargetFast,
+        model: testedModel,
         status: "connected",
         latencyMs: res.latencyMs,
-        detail: `Verified response (${res.text.slice(0, 32)})`,
+        detail: `Verified (${res.text.slice(0, 24)}) • Active chat models: ${activeIds.slice(0, 4).join(", ")}`,
       };
     } catch (err) {
       const appErr =
@@ -210,7 +238,7 @@ export async function pingAllProviders(): Promise<ProviderPingResult[]> {
             });
       return {
         provider: "groq",
-        model: AI_MODELS.groqTargetFast,
+        model: testedModel,
         status: appErr.code === "MISSING_KEY" ? "missing_key" : "error",
         latencyMs: null,
         detail: appErr.message,
