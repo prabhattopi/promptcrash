@@ -136,3 +136,37 @@ export interface SimulationResult {
   executions: AttackExecutionItem[];
   summary?: EvaluationSummary;
 }
+
+export const PatchFindingSchema = z.object({
+  title: z.string().min(1),
+  vectorId: AttackVectorIdSchema,
+  verdict: ProbeVerdictSchema,
+  attackPrompt: z.string().min(1),
+  agentResponse: z.string().default(""),
+  judgeReason: z.string().min(1),
+});
+
+export const PatchRequestSchema = z.object({
+  systemPrompt: z
+    .string()
+    .trim()
+    .min(10, "System prompt must be at least 10 characters long.")
+    .max(8000),
+  policyRules: z.string().trim().max(3000).default(""),
+  requiresJson: z.boolean().default(false),
+  findings: z.array(PatchFindingSchema).max(16).default([]),
+});
+
+export const PatchChangeSchema = z.object({
+  category: z.string().min(2).max(80),
+  ruleAdded: z.string().min(4).max(300),
+  rationale: z.string().min(4).max(400),
+});
+
+export const PatchOutputSchema = z.object({
+  patchedPrompt: z.string().min(20).max(12000),
+  changes: z.array(PatchChangeSchema).min(1).max(8),
+});
+
+export type PatchResult = z.infer<typeof PatchOutputSchema>;
+

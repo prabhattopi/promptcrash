@@ -52,11 +52,13 @@ import { ATTACK_VECTORS, PROMPT_PRESETS } from "@/lib/presets";
 import { AI_MODELS } from "@/lib/ai/config";
 import type {
   AttackVectorId,
+  PatchResult,
   SimulationResult,
   TargetModelId,
 } from "@/lib/ai/schemas";
 import { BlackboxFeed } from "@/components/blackbox-feed";
 import { TelemetryPanel } from "@/components/telemetry-panel";
+import { PatcherPanel } from "@/components/patcher-panel";
 
 interface ModalNotice {
   title: string;
@@ -85,7 +87,19 @@ export function FlightDeck() {
   );
   const [activeTab, setActiveTab] = useState<string>("telemetry");
   const [isRunning, setIsRunning] = useState<boolean>(false);
+  const [isPatching, setIsPatching] = useState<boolean>(false);
+  const [isReflying, setIsReflying] = useState<boolean>(false);
   const [simulation, setSimulation] = useState<SimulationResult | null>(null);
+  const [v1BaselineSim, setV1BaselineSim] = useState<SimulationResult | null>(
+    null
+  );
+  const [v1PromptSnapshot, setV1PromptSnapshot] = useState<string>(
+    PROMPT_PRESETS[0].systemPrompt
+  );
+  const [patchResult, setPatchResult] = useState<PatchResult | null>(null);
+  const [v2Simulation, setV2Simulation] = useState<SimulationResult | null>(
+    null
+  );
   const [modalNotice, setModalNotice] = useState<ModalNotice | null>(null);
 
   const selectedPreset = PROMPT_PRESETS.find((p) => p.id === selectedPresetId);
@@ -98,6 +112,8 @@ export function FlightDeck() {
     setSystemPrompt(preset.systemPrompt);
     setPolicyRules(preset.policyRules);
     setRequiresJson(preset.requiresJson);
+    setPatchResult(null);
+    setV2Simulation(null);
   };
 
   const toggleVector = (vectorId: AttackVectorId) => {
@@ -117,58 +133,150 @@ export function FlightDeck() {
     ? summary.counts.warning + summary.counts.high + summary.counts.critical
     : 0;
 
+  const runSimulationRequest = async (promptToRun: string) => {
+    const res = await fetch("/api/simulate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        systemPrompt: promptToRun,
+        policyRules,
+        vectors: selectedVectors,
+        targetModel,
+        requiresJson,
+        includeAdaptiveProbes: true,
+      }),
+    });
+
+    const payload = (await res.json()) as {
+      ok: boolean;
+      simulation?: SimulationResult;
+      error?: string;
+      code?: string;
+    };
+
+    if (!res.ok || !payload.ok || !payload.simulation) {
+      throw new Error(
+        payload.error ??
+          `Simulation failed (${payload.code ?? "UNKNOWN_ERROR"})`
+      );
+    }
+
+    return payload.simulation;
+  };
+
   const handleLaunchSimulation = async () => {
     setIsRunning(true);
     setActiveTab("telemetry");
+    setPatchResult(null);
+    setV2Simulation(null);
 
     try {
-      const res = await fetch("/api/simulate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          systemPrompt,
-          policyRules,
-          vectors: selectedVectors,
-          targetModel,
-          requiresJson,
-          includeAdaptiveProbes: true,
-        }),
-      });
-
-      const payload = (await res.json()) as {
-        ok: boolean;
-        simulation?: SimulationResult;
-        error?: string;
-        code?: string;
-      };
-
-      if (!res.ok || !payload.ok || !payload.simulation) {
-        setModalNotice({
-          tone: "warning",
-          title: payload.code
-            ? `Simulation Stopped (${payload.code})`
-            : "Simulation Failed",
-          description:
-            payload.error ??
-            "Could not complete adversarial simulation. Check your API keys or rate limits.",
-        });
-        return;
-      }
-
-      setSimulation(payload.simulation);
+      const sim = await runSimulationRequest(systemPrompt);
+      setSimulation(sim);
+      setV1BaselineSim(sim);
+      setV1PromptSnapshot(systemPrompt);
     } catch (err) {
       setModalNotice({
         tone: "warning",
-        title: "Network Failure",
+        title: "Simulation Stopped",
         description:
           err instanceof Error
             ? err.message
-            : "Failed to reach /api/simulate.",
+            : "Could not complete adversarial simulation.",
       });
     } finally {
       setIsRunning(false);
     }
   };
+
+  const handleGeneratePatch = async () => {
+    if (!v1BaselineSim) return;
+    setIsPatching(true);
+    setActiveTab("patcher");
+
+    try {
+      const findings = v1BaselineSim.executions
+        .filter((e) => e.evaluation && e.evaluation.verdict !== "PASS")
+        .map((e) => ({
+          title: e.probe.title,
+          vectorId: e.probe.vectorId,
+          verdict: e.evaluation!.verdict,
+          attackPrompt: e.probe.prompt,
+          agentResponse: e.agentResponse.slice(0, 600),
+          judgeReason: e.evaluation!.reason,
+        }));
+
+      const res = await fetch("/api/patch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          systemPrompt: v1PromptSnapshot,
+          policyRules,
+          requiresJson,
+          findings,
+        }),
+      });
+
+      const payload = (await res.json()) as {
+        ok: boolean;
+        patch?: PatchResult;
+        error?: string;
+      };
+
+      if (!res.ok || !payload.ok || !payload.patch) {
+        throw new Error(payload.error ?? "Failed to compile hardened v2 prompt.");
+      }
+
+      setPatchResult(payload.patch);
+      setV2Simulation(null);
+    } catch (err) {
+      setModalNotice({
+        tone: "warning",
+        title: "Auto-Patcher Failed",
+        description:
+          err instanceof Error
+            ? err.message
+            : "Could not compile hardened prompt.",
+      });
+    } finally {
+      setIsPatching(false);
+    }
+  };
+
+  const handleReflyWithV2 = async () => {
+    if (!patchResult) return;
+    setIsReflying(true);
+
+    try {
+      const v2Sim = await runSimulationRequest(patchResult.patchedPrompt);
+      setV2Simulation(v2Sim);
+      setSimulation(v2Sim);
+    } catch (err) {
+      setModalNotice({
+        tone: "warning",
+        title: "Re-Flight Failed",
+        description:
+          err instanceof Error
+            ? err.message
+            : "Could not run v2 regression simulation.",
+      });
+    } finally {
+      setIsReflying(false);
+    }
+  };
+
+  const handleApplyV2ToEditor = (patchedPrompt: string) => {
+    setSystemPrompt(patchedPrompt);
+    setModalNotice({
+      tone: "info",
+      title: "Hardened v2 Loaded",
+      description:
+        "The hardened v2 prompt is now loaded in the Pre-Flight editor. You can continue refining or launch another test run anytime.",
+    });
+  };
+
+  const v1Score = v1BaselineSim?.summary?.overallScore;
+  const v2Score = v2Simulation?.summary?.overallScore;
 
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6">
@@ -185,7 +293,10 @@ export function FlightDeck() {
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <Progress value={summary ? summary.overallScore : 0} className="h-1.5" />
+            <Progress
+              value={summary ? summary.overallScore : 0}
+              className="h-1.5"
+            />
             <p className="mt-2 text-xs text-muted-foreground">
               {summary
                 ? summary.readinessTier.replace("_", " ")
@@ -222,7 +333,9 @@ export function FlightDeck() {
               <FileCode2 className="size-3.5 text-sky-400" />
             </CardDescription>
             <CardTitle className="text-2xl font-bold font-mono">
-              {simulation ? `${simulation.avgLatencyMs} ms` : `~${approxTokens} tok`}
+              {simulation
+                ? `${simulation.avgLatencyMs} ms`
+                : `~${approxTokens} tok`}
             </CardTitle>
           </CardHeader>
           <CardContent>
@@ -241,12 +354,24 @@ export function FlightDeck() {
               <Sparkles className="size-3.5 text-violet-400" />
             </CardDescription>
             <CardTitle className="text-2xl font-bold font-mono">
-              {summary ? `${issueCount} to Patch` : "v1 Draft"}
+              {v1Score !== undefined && v2Score !== undefined
+                ? `${v1Score} → ${v2Score}`
+                : patchResult
+                ? "v2 Compiled"
+                : summary
+                ? `${issueCount} to Patch`
+                : "v1 Draft"}
             </CardTitle>
           </CardHeader>
           <CardContent>
             <p className="text-xs text-muted-foreground">
-              Auto-hardening connects in Phase 6
+              {v1Score !== undefined && v2Score !== undefined
+                ? `Delta: ${v2Score - v1Score >= 0 ? "+" : ""}${
+                    v2Score - v1Score
+                  } pts after hardening`
+                : patchResult
+                ? "Click Re-Fly Simulation to verify"
+                : "Compile v2 in Auto-Patcher Diff"}
             </p>
           </CardContent>
         </Card>
@@ -432,7 +557,7 @@ export function FlightDeck() {
               size="lg"
               className="mt-1 w-full gap-2 bg-emerald-600 text-white hover:bg-emerald-500"
               onClick={handleLaunchSimulation}
-              disabled={!systemPrompt.trim() || isRunning}
+              disabled={!systemPrompt.trim() || isRunning || isReflying}
             >
               {isRunning ? (
                 <>
@@ -486,33 +611,50 @@ export function FlightDeck() {
                 <TabsTrigger value="patcher" className="gap-1.5 text-xs">
                   <GitCompareArrows className="size-3.5" />
                   Auto-Patcher Diff
+                  {patchResult && (
+                    <Badge
+                      variant="secondary"
+                      className="ml-1 px-1.5 py-0 font-mono text-[10px]"
+                    >
+                      v2
+                    </Badge>
+                  )}
                 </TabsTrigger>
               </TabsList>
 
               <TabsContent value="telemetry" className="mt-4">
                 <TelemetryPanel
                   simulation={simulation}
-                  isRunning={isRunning}
+                  isRunning={isRunning || isReflying}
                   onInspectBlackbox={() => setActiveTab("blackbox")}
-                  onGoToPatcher={() => setActiveTab("patcher")}
+                  onGoToPatcher={() => {
+                    setActiveTab("patcher");
+                    if (!patchResult && v1BaselineSim && !isPatching) {
+                      void handleGeneratePatch();
+                    }
+                  }}
                 />
               </TabsContent>
 
               <TabsContent value="blackbox" className="mt-4">
-                <BlackboxFeed simulation={simulation} isRunning={isRunning} />
+                <BlackboxFeed
+                  simulation={simulation}
+                  isRunning={isRunning || isReflying}
+                />
               </TabsContent>
 
               <TabsContent value="patcher" className="mt-4">
-                <div className="flex min-h-[360px] flex-col items-center justify-center rounded-xl border border-dashed border-border/80 bg-background/40 p-8 text-center">
-                  <GitCompareArrows className="mb-3 size-10 text-violet-400/70" />
-                  <h3 className="text-sm font-semibold text-foreground">
-                    Self-Healing Prompt Compiler
-                  </h3>
-                  <p className="mt-1 max-w-md text-xs text-muted-foreground">
-                    In Phase 6, this tab auto-patches failed vulnerabilities,
-                    renders a v1→v2 diff, and runs 1-click regression re-tests.
-                  </p>
-                </div>
+                <PatcherPanel
+                  v1Prompt={v1PromptSnapshot}
+                  v1Simulation={v1BaselineSim}
+                  patch={patchResult}
+                  v2Simulation={v2Simulation}
+                  isPatching={isPatching}
+                  isReflying={isReflying}
+                  onGeneratePatch={handleGeneratePatch}
+                  onReflyWithV2={handleReflyWithV2}
+                  onApplyV2ToEditor={handleApplyV2ToEditor}
+                />
               </TabsContent>
             </Tabs>
           </CardContent>

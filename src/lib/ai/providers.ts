@@ -147,6 +147,46 @@ export async function callGroqChat(params: {
   );
 }
 
+/**
+ * Primary structured JSON call using Gemini 3.5 Flash-Lite with automatic
+ * cross-provider failover to Groq (qwen/qwen3.8-27b / openai/gpt-oss-120b)
+ * if Gemini returns transient 503/429/timeout errors.
+ */
+export async function callStructuredWithFailover<T>(params: {
+  prompt: string;
+  systemInstruction: string;
+  schema: z.ZodType<T>;
+}): Promise<{ data: T; providerUsed: "gemini" | "groq"; note?: string }> {
+  try {
+    const data = await callGeminiStructured({
+      model: AI_MODELS.geminiJudge,
+      systemInstruction: params.systemInstruction,
+      prompt: params.prompt,
+      schema: params.schema,
+    });
+    return { data, providerUsed: "gemini" };
+  } catch (geminiErr) {
+    const geminiMsg =
+      geminiErr instanceof Error ? geminiErr.message : String(geminiErr);
+
+    // Failover to Groq JSON generation if Gemini is unavailable (e.g. 503 / 429)
+    const groqRes = await callGroqChat({
+      model: AI_MODELS.groqTargetInstruct,
+      systemPrompt: `${params.systemInstruction}\n\nCRITICAL: Output ONLY valid raw JSON. No markdown fences, no commentary.`,
+      userPrompt: params.prompt,
+      temperature: 0.1,
+      maxTokens: 2048,
+    });
+
+    const data = parseStructuredJson(groqRes.text, params.schema);
+    return {
+      data,
+      providerUsed: "groq",
+      note: `Auto-failover to Groq (${AI_MODELS.groqTargetInstruct}) after Gemini error: ${geminiMsg}`,
+    };
+  }
+}
+
 export interface ProviderPingResult {
   provider: "gemini" | "groq";
   model: string;

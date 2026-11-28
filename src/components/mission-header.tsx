@@ -23,7 +23,7 @@ export function MissionHeader({ statusLabel = "COCKPIT READY" }: MissionHeaderPr
                 variant="outline"
                 className="border-emerald-500/30 bg-emerald-500/10 font-mono text-[10px] text-emerald-400"
               >
-                FLIGHT SIM v0.3
+                FLIGHT SIM v1.0
               </Badge>
             </div>
             <p className="text-xs text-muted-foreground">

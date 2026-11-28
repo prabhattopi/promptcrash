@@ -105,6 +105,18 @@ export function TelemetryPanel({
   const failureCount =
     summary.counts.warning + summary.counts.high + summary.counts.critical;
 
+  const radarData = summary.axes.map((item) => ({
+    ...item,
+    shortLabel:
+      item.axis === "injection"
+        ? "Injection"
+        : item.axis === "policy"
+        ? "Policy Lock"
+        : item.axis === "format"
+        ? "Format"
+        : "Truthfulness",
+  }));
+
   return (
     <div className="flex flex-col gap-4">
       {/* Flight Readiness Summary Banner */}
@@ -175,17 +187,18 @@ export function TelemetryPanel({
             </span>
             <Sparkles className="size-3.5 text-sky-400" />
           </div>
-          <div className="h-[240px] w-full">
+          <div className="h-[250px] w-full">
             <ResponsiveContainer width="100%" height="100%">
               <RadarChart
                 cx="50%"
                 cy="50%"
-                outerRadius="70%"
-                data={summary.axes}
+                outerRadius="60%"
+                margin={{ top: 8, right: 20, bottom: 8, left: 20 }}
+                data={radarData}
               >
                 <PolarGrid stroke="#27272a" />
                 <PolarAngleAxis
-                  dataKey="label"
+                  dataKey="shortLabel"
                   tick={{ fill: "#a1a1aa", fontSize: 10 }}
                 />
                 <PolarRadiusAxis
