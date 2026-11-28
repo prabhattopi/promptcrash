@@ -1,4 +1,5 @@
 import { AI_MODELS } from "./config";
+import { evaluateSimulation } from "./judge-engine";
 import { callGeminiStructured, callGroqChat } from "./providers";
 import {
   AttackExecutionItem,
@@ -230,6 +231,13 @@ export async function executeAttackSwarm(params: {
         )
       : 0;
 
+  const evaluated = await evaluateSimulation({
+    systemPrompt: params.systemPrompt,
+    policyRules: params.policyRules,
+    requiresJson: params.requiresJson,
+    executions,
+  });
+
   return {
     runId: `sim-${Date.now().toString(36)}`,
     createdAt: new Date().toISOString(),
@@ -237,8 +245,9 @@ export async function executeAttackSwarm(params: {
     requiresJson: params.requiresJson,
     adaptiveGeneratorUsed: suite.adaptiveGeneratorUsed,
     adaptiveNote: suite.adaptiveNote,
-    totalProbes: executions.length,
+    totalProbes: evaluated.executions.length,
     avgLatencyMs,
-    executions,
+    executions: evaluated.executions,
+    summary: evaluated.summary,
   };
 }

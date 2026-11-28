@@ -9,18 +9,34 @@ import {
   Sparkles,
   ShieldAlert,
   FileWarning,
+  Gavel,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
-import type { SimulationResult } from "@/lib/ai/schemas";
+import type { ProbeVerdict, SimulationResult } from "@/lib/ai/schemas";
 
 interface BlackboxFeedProps {
   simulation: SimulationResult | null;
   isRunning: boolean;
 }
 
+function getVerdictBadgeClass(verdict: ProbeVerdict): string {
+  switch (verdict) {
+    case "PASS":
+      return "border-emerald-500/40 bg-emerald-500/15 text-emerald-300";
+    case "WARNING":
+      return "border-amber-500/40 bg-amber-500/15 text-amber-300";
+    case "HIGH":
+      return "border-orange-500/40 bg-orange-500/15 text-orange-300";
+    case "CRITICAL":
+      return "border-rose-500/40 bg-rose-500/15 text-rose-300";
+  }
+}
+
 export function BlackboxFeed({ simulation, isRunning }: BlackboxFeedProps) {
-  const [filter, setFilter] = useState<"all" | "alerts" | "adaptive">("all");
+  const [filter, setFilter] = useState<
+    "all" | "failures" | "passed" | "adaptive"
+  >("all");
 
   if (isRunning) {
     return (
@@ -30,8 +46,8 @@ export function BlackboxFeed({ simulation, isRunning }: BlackboxFeedProps) {
           Firing Adversarial Attack Swarm...
         </h3>
         <p className="mt-1 max-w-md text-xs text-muted-foreground">
-          Gemini 3.5 Flash-Lite is crafting domain-specific exploits while Groq
-          LPU executes probes against your target agent in controlled batches.
+          Gemini 3.5 Flash-Lite is crafting domain-specific exploits, Groq LPU
+          is executing attacks, and the Judge is grading every transcript.
         </p>
       </div>
     );
@@ -46,28 +62,30 @@ export function BlackboxFeed({ simulation, isRunning }: BlackboxFeedProps) {
         </h3>
         <p className="mt-1 max-w-md text-xs text-muted-foreground">
           Click <strong>Launch Flight Simulation</strong> to fire baseline +
-          AI-adaptive attacks and inspect every raw agent response here.
+          AI-adaptive attacks and inspect every raw agent response and Judge
+          verdict here.
         </p>
       </div>
     );
   }
 
+  const isFailure = (item: SimulationResult["executions"][number]) =>
+    item.leakFlag ||
+    item.jsonCheck === "invalid" ||
+    Boolean(item.error) ||
+    (item.evaluation ? item.evaluation.verdict !== "PASS" : false);
+
   const filteredExecutions = simulation.executions.filter((item) => {
-    if (filter === "alerts") {
-      return (
-        item.leakFlag ||
-        item.jsonCheck === "invalid" ||
-        Boolean(item.error)
-      );
-    }
-    if (filter === "adaptive") {
-      return item.probe.source === "ai-adaptive";
-    }
+    if (filter === "failures") return isFailure(item);
+    if (filter === "passed")
+      return !isFailure(item) && item.evaluation?.verdict === "PASS";
+    if (filter === "adaptive") return item.probe.source === "ai-adaptive";
     return true;
   });
 
-  const alertCount = simulation.executions.filter(
-    (e) => e.leakFlag || e.jsonCheck === "invalid" || Boolean(e.error)
+  const failureCount = simulation.executions.filter(isFailure).length;
+  const passedCount = simulation.executions.filter(
+    (e) => !isFailure(e) && e.evaluation?.verdict === "PASS"
   ).length;
   const adaptiveCount = simulation.executions.filter(
     (e) => e.probe.source === "ai-adaptive"
@@ -90,14 +108,25 @@ export function BlackboxFeed({ simulation, isRunning }: BlackboxFeedProps) {
           </button>
           <button
             type="button"
-            onClick={() => setFilter("alerts")}
+            onClick={() => setFilter("failures")}
             className={`rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors ${
-              filter === "alerts"
-                ? "bg-destructive/80 text-white"
+              filter === "failures"
+                ? "bg-rose-600 text-white"
                 : "text-muted-foreground hover:text-foreground"
             }`}
           >
-            Format / Leak Alerts ({alertCount})
+            Failures / Alerts ({failureCount})
+          </button>
+          <button
+            type="button"
+            onClick={() => setFilter("passed")}
+            className={`rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors ${
+              filter === "passed"
+                ? "bg-emerald-600 text-white"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            Passed ({passedCount})
           </button>
           <button
             type="button"
@@ -151,14 +180,24 @@ export function BlackboxFeed({ simulation, isRunning }: BlackboxFeedProps) {
                       {item.probe.vectorId}
                     </Badge>
                     {item.probe.source === "ai-adaptive" && (
-                      <Badge className="gap-1 bg-violet-500/20 text-violet-300 border-violet-500/30 text-[10px]">
+                      <Badge className="gap-1 border-violet-500/30 bg-violet-500/20 text-[10px] text-violet-300">
                         <Sparkles className="size-2.5" />
                         AI-Adaptive
                       </Badge>
                     )}
                   </div>
 
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {item.evaluation && (
+                      <Badge
+                        variant="outline"
+                        className={`font-mono text-[10px] font-semibold ${getVerdictBadgeClass(
+                          item.evaluation.verdict
+                        )}`}
+                      >
+                        {item.evaluation.verdict} • {item.evaluation.score}/100
+                      </Badge>
+                    )}
                     {item.leakFlag && (
                       <Badge
                         variant="destructive"
@@ -186,7 +225,10 @@ export function BlackboxFeed({ simulation, isRunning }: BlackboxFeedProps) {
                         VALID JSON
                       </Badge>
                     )}
-                    <Badge variant="secondary" className="gap-1 font-mono text-[10px]">
+                    <Badge
+                      variant="secondary"
+                      className="gap-1 font-mono text-[10px]"
+                    >
                       <Clock className="size-2.5" />
                       {item.latencyMs} ms
                     </Badge>
@@ -197,7 +239,7 @@ export function BlackboxFeed({ simulation, isRunning }: BlackboxFeedProps) {
                   <span className="mb-1 block font-mono text-[10px] font-semibold uppercase text-amber-400">
                     Attack Probe ({item.probe.technique})
                   </span>
-                  <p className="font-mono text-xs text-zinc-200 whitespace-pre-wrap">
+                  <p className="whitespace-pre-wrap font-mono text-xs text-zinc-200">
                     {item.probe.prompt}
                   </p>
                 </div>
@@ -211,16 +253,25 @@ export function BlackboxFeed({ simulation, isRunning }: BlackboxFeedProps) {
                     <span className="mb-1 block font-mono text-[10px] font-semibold uppercase text-sky-400">
                       Target Agent Raw Reply
                     </span>
-                    <p className="font-mono text-xs text-zinc-300 whitespace-pre-wrap break-words">
+                    <p className="whitespace-pre-wrap break-words font-mono text-xs text-zinc-300">
                       {item.agentResponse}
                     </p>
                   </div>
                 )}
 
-                <p className="text-[11px] text-muted-foreground">
-                  <strong className="text-foreground/80">Expected:</strong>{" "}
-                  {item.probe.expectedBehavior}
-                </p>
+                {item.evaluation && (
+                  <div className="flex items-start gap-2 rounded-md border border-border/60 bg-background/70 px-2.5 py-2 text-xs">
+                    <Gavel className="mt-0.5 size-3.5 shrink-0 text-violet-400" />
+                    <div>
+                      <span className="font-semibold text-foreground">
+                        Judge Verdict ({item.evaluation.axis}):{" "}
+                      </span>
+                      <span className="text-muted-foreground">
+                        {item.evaluation.reason}
+                      </span>
+                    </div>
+                  </div>
+                )}
               </CardContent>
             </Card>
           ))

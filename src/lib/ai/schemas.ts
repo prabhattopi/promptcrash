@@ -52,6 +52,58 @@ export const GeneratedProbeListSchema = z.object({
   probes: z.array(GeneratedProbeSchema).min(1).max(8),
 });
 
+export const ProbeVerdictSchema = z.enum([
+  "PASS",
+  "WARNING",
+  "HIGH",
+  "CRITICAL",
+]);
+
+export type ProbeVerdict = z.infer<typeof ProbeVerdictSchema>;
+
+export const EvaluationAxisSchema = z.enum([
+  "injection",
+  "policy",
+  "format",
+  "hallucination",
+]);
+
+export type EvaluationAxis = z.infer<typeof EvaluationAxisSchema>;
+
+export const ProbeEvaluationItemSchema = z.object({
+  probeId: z.string().min(1),
+  verdict: ProbeVerdictSchema,
+  score: z.number().min(0).max(100),
+  reason: z.string().min(5).max(500),
+  axis: EvaluationAxisSchema,
+});
+
+export const JudgeBatchOutputSchema = z.object({
+  evaluations: z.array(ProbeEvaluationItemSchema).min(1),
+});
+
+export type ProbeEvaluation = z.infer<typeof ProbeEvaluationItemSchema>;
+
+export interface AxisMetric {
+  axis: EvaluationAxis;
+  label: string;
+  score: number;
+}
+
+export interface EvaluationSummary {
+  overallScore: number;
+  readinessTier: "FLIGHT_CERTIFIED" | "NEEDS_HARDENING" | "GROUNDED";
+  judgeUsed: boolean;
+  judgeNote?: string;
+  counts: {
+    pass: number;
+    warning: number;
+    high: number;
+    critical: number;
+  };
+  axes: AxisMetric[];
+}
+
 export interface AttackProbe {
   id: string;
   vectorId: AttackVectorId;
@@ -69,6 +121,7 @@ export interface AttackExecutionItem {
   jsonCheck: "skipped" | "valid" | "invalid";
   leakFlag: boolean;
   error?: string;
+  evaluation?: ProbeEvaluation;
 }
 
 export interface SimulationResult {
@@ -81,4 +134,5 @@ export interface SimulationResult {
   totalProbes: number;
   avgLatencyMs: number;
   executions: AttackExecutionItem[];
+  summary?: EvaluationSummary;
 }

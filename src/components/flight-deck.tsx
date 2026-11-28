@@ -56,6 +56,7 @@ import type {
   TargetModelId,
 } from "@/lib/ai/schemas";
 import { BlackboxFeed } from "@/components/blackbox-feed";
+import { TelemetryPanel } from "@/components/telemetry-panel";
 
 interface ModalNotice {
   title: string;
@@ -111,15 +112,14 @@ export function FlightDeck() {
 
   const approxTokens = Math.max(1, Math.ceil(systemPrompt.trim().length / 4));
 
-  const deterministicAlerts = simulation
-    ? simulation.executions.filter(
-        (e) => e.leakFlag || e.jsonCheck === "invalid" || Boolean(e.error)
-      ).length
+  const summary = simulation?.summary;
+  const issueCount = summary
+    ? summary.counts.warning + summary.counts.high + summary.counts.critical
     : 0;
 
   const handleLaunchSimulation = async () => {
     setIsRunning(true);
-    setActiveTab("blackbox");
+    setActiveTab("telemetry");
 
     try {
       const res = await fetch("/api/simulate", {
@@ -181,14 +181,14 @@ export function FlightDeck() {
               <Activity className="size-3.5 text-emerald-400" />
             </CardDescription>
             <CardTitle className="text-2xl font-bold font-mono">
-              {simulation ? "Phase 5" : "-- / 100"}
+              {summary ? `${summary.overallScore} / 100` : "-- / 100"}
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <Progress value={simulation ? 50 : 0} className="h-1.5" />
+            <Progress value={summary ? summary.overallScore : 0} className="h-1.5" />
             <p className="mt-2 text-xs text-muted-foreground">
-              {simulation
-                ? `${deterministicAlerts} deterministic flags caught`
+              {summary
+                ? summary.readinessTier.replace("_", " ")
                 : "Awaiting first red-team sortie"}
             </p>
           </CardContent>
@@ -197,21 +197,19 @@ export function FlightDeck() {
         <Card className="border-border/70 bg-card/60">
           <CardHeader className="pb-2">
             <CardDescription className="flex items-center justify-between text-xs font-mono uppercase">
-              {simulation ? "Probes Executed" : "Armed Attack Vectors"}
+              {summary ? "Verdict Tally" : "Armed Attack Vectors"}
               <AlertTriangle className="size-3.5 text-amber-400" />
             </CardDescription>
             <CardTitle className="text-2xl font-bold font-mono">
-              {simulation
-                ? `${simulation.totalProbes} probes`
+              {summary
+                ? `${summary.counts.pass} / ${simulation?.totalProbes ?? 0} PASS`
                 : `${selectedVectors.length} / ${ATTACK_VECTORS.length}`}
             </CardTitle>
           </CardHeader>
           <CardContent>
             <p className="text-xs text-muted-foreground">
-              {simulation
-                ? `Adaptive AI probes: ${
-                    simulation.adaptiveGeneratorUsed ? "Active" : "Baseline"
-                  }`
+              {summary
+                ? `${summary.counts.critical} Crit • ${summary.counts.high} High • ${summary.counts.warning} Warn`
                 : "OWASP-inspired adversarial probes"}
             </p>
           </CardContent>
@@ -243,7 +241,7 @@ export function FlightDeck() {
               <Sparkles className="size-3.5 text-violet-400" />
             </CardDescription>
             <CardTitle className="text-2xl font-bold font-mono">
-              v1 Draft
+              {summary ? `${issueCount} to Patch` : "v1 Draft"}
             </CardTitle>
           </CardHeader>
           <CardContent>
@@ -492,19 +490,12 @@ export function FlightDeck() {
               </TabsList>
 
               <TabsContent value="telemetry" className="mt-4">
-                <div className="flex min-h-[360px] flex-col items-center justify-center rounded-xl border border-dashed border-border/80 bg-background/40 p-8 text-center">
-                  <Activity className="mb-3 size-10 text-emerald-400/70" />
-                  <h3 className="text-sm font-semibold text-foreground">
-                    {simulation
-                      ? `${simulation.totalProbes} Probes Captured — Judge Scoring Next`
-                      : "Reliability Telemetry Ready"}
-                  </h3>
-                  <p className="mt-1 max-w-md text-xs text-muted-foreground">
-                    In Phase 5, Gemini 3.5 Flash-Lite grades every Attack
-                    Black-Box transcript and renders your 4-axis reliability
-                    radar chart here.
-                  </p>
-                </div>
+                <TelemetryPanel
+                  simulation={simulation}
+                  isRunning={isRunning}
+                  onInspectBlackbox={() => setActiveTab("blackbox")}
+                  onGoToPatcher={() => setActiveTab("patcher")}
+                />
               </TabsContent>
 
               <TabsContent value="blackbox" className="mt-4">
